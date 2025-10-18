@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+<title>Rialo Bounce 150 — created by pain</title>    
+<style>
+  :root{ --bg:#0c1220; --ink:#eaf1ff; --panel:#101a31; --line:#050709; }
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
+  #wrap{height:100%;display:grid;grid-template-rows:auto 1fr auto}
+  header,footer{padding:8px 12px;background:linear-gradient(180deg,#040508,#0c1220);border-bottom:1px solid var(--line)}
+  footer{border-top:1px solid var(--line);border-bottom:none;font-size:12px;opacity:.85}
+  .bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .btn{background:#000000;border:1px solid #040507;color:#dbe7ff;padding:8px 12px;border-radius:12px;cursor:pointer;font-weight:700}
+  .btn.small{padding:6px 10px;font-size:12px}
+  .stat{font-size:13px;opacity:.95}
+  #game{position:relative;width:100%;height:100%;display:grid;place-items:center}
+  canvas{width:min(100vw,100vh*16/9);height:min(100vh,100vw*9/16);background:#0a0f1c;border:1px solid var(--line);border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+  .touch{position:absolute;inset:0;pointer-events:none}
+  .dpad{position:absolute;left:20px;bottom:20px;width:36vw;max-width:300px;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 30% 30%,rgba(255,255,255,.06),transparent);pointer-events:auto}
+  .dpad .a{position:absolute;width:34%;height:34%;border-radius:16px;background:#152749bb;border:1px solid #27406fbb;display:grid;place-items:center;font-weight:900}
+  .dpad .L{left:6%;top:33%} .dpad .R{right:6%;top:33%} .dpad .U{left:33%;top:6%} .dpad .D{left:33%;bottom:6%}
+  .act{position:absolute;right:20px;bottom:20px;display:grid;gap:14px;pointer-events:auto}
+  .act .btn{width:90px;height:90px;border-radius:50%;background:#1a2f5b}
+  @media(hover:hover){.touch{display:none}}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <header>
+    <div class="bar">
+      <button class="btn" id="play">▶️ Play</button>
+      <button class="btn" id="pause">⏸️ Pause</button>
+      <button class="btn" id="restart">↻ Restart</button>
+      <button class="btn" id="prev">⟨ Prev</button>
+      <button class="btn" id="next">Next ⟩</button>
+      <button class="btn" id="mute">🔊 Sound</button>
+      <span class="stat" id="stat"></span>
+      <span class="stat" style="margin-left:auto">Controls: ← → move • ↑/Space jump • X dash</span>
+    </div>
+  </header>
+  <main id="game">
+    <canvas id="c" width="1280" height="720"></canvas>
+    <div class="touch">
+      <div class="dpad">
+        <div class="a L" data-key="ArrowLeft">◀</div>
+        <div class="a R" data-key="ArrowRight">▶</div>
+        <div class="a U" data-key="ArrowUp">▲</div>
+        <div class="a D" data-key="ArrowDown">▼</div>
+      </div>
+      <div class="act">
+        <button class="btn" data-key="Space">Jump</button>
+        <button class="btn" data-key="KeyX">Dash</button>
+      </div>
+    </div>
+  </main>
+  <footer>
+    <div class="bar">
+      <div>🎮 <b>Rialo Bounce 150 - created by pain </b> — scratch build • tile engine • side‑scroll camera • coyote time • jump buffer • touch controls • autosave</div>
+    </div>
+  </footer>
+</div>
+<script>
+(() => {
+
+const bgImg = new Image();
+bgImg.src = 'bg.jpg.jpg'; // Mee file peru exact ga    ////////////////////////////////////////////////////////////////////////////
+
+
+
+
+  // ====== CONFIG & CONSTANTS ==============================================
+  const TILE = 32;                 // tile size (px)
+  const G = 2000;                  // gravity
+  const MAX_FALL = 1000;           // terminal velocity
+  const JUMP_V = 560;              // jump velocity
+  const MOVE_ACC = 3000;           // run acceleration
+  const MOVE_MAX = 260;            // max horizontal speed
+  const FRICTION_G = 1800;         // ground friction
+  const FRICTION_A = 400;          // air drag
+  const COYOTE = 0.09;             // time after leaving ledge where jump is allowed
+  const JUMP_BUF = 0.12;           // jump buffering window
+  const DASH_V = 520;              // dash impulse
+  const CAM_LERP = 0.12;           // camera follow smoothing
+
+
+
+  // Quiz modal UI object
+const quiz = {
+  el: null, promise: null,
+  show(q){
+    if(!this.el) this.make();
+    this.el.querySelector('.qtext').textContent = q.text;
+    const opts = this.el.querySelector('.opts');
+    opts.innerHTML='';
+    q.options.forEach((t,i)=>{
+      const b=document.createElement('button');
+      b.className='btn small';
+      b.textContent=t;
+      b.onclick=()=>this.resolve(i===q.answer);
+      opts.appendChild(b);
+    });
+    this.el.showModal();
+    return new Promise(res=>this.promise=res);
+  },
+  resolve(ok){ this.el.close(); this.promise && this.promise(ok); this.promise=null; },
+  make(){
+    const d=document.createElement('dialog');
+    d.style.padding='16px'; d.style.background='#101a31';
+    d.style.border='1px solid #1b2a4a'; d.style.color='#eaf1ff';
+    d.innerHTML=`
+      <div style="display:grid;gap:12px;min-width:340px">
+        <div style="font-weight:700">Rail Quiz</div>
+        <div class="qtext"></div>
+        <div class="opts" style="display:flex;gap:8px;flex-wrap:wrap"></div>
+        <div style="opacity:.8;font-size:12px">Right = resume here • Wrong = restart</div>
+      </div>`;
+    document.body.appendChild(d); this.el=d;
+  }
+};
+
+// Rialo quiz bank
+const RIALO_QUIZ = [
+  { t:"Who developed Rialo?", a:["Subzero Labs","Meta","Nokia"], i:0 },
+  { t:"Rialo connects to?", a:["APIs","Printers","TVs"], i:0 },
+  { t:"Which virtual machine does Rialo support?", a:["Solana VM (via RISC‑V)","JVM","EVM"], i:0 },
+  { t:"Rialo received funding from?", a:["Pantera","Apple","Sony"], i:0 },
+  { t:"Rialo’s architecture utilizes?", a:["RISC‑V","x86","ARM"], i:0 },
+  { t:"Rialo supports?", a:["RWAs","Printers","TV Remotes"], i:0 },
+  { t:"Rialo enables?", a:["Event‑driven transactions","Printing","Gaming"], i:0 },
+  { t:"Primary infra partner/compatibility?", a:["Solana VM","JVM","IBM"], i:0 },
+  { t:"Rialo is designed for?", a:["Real‑world applications","Printers","Cars"], i:0 },
+  { t:"Rialo transactions are?", a:["Event‑driven","Manual","Slow"], i:0 },
+  { t:"Rialo enables?", a:["Cross‑chain APIs","Gaming exclusively","AI exclusively"], i:0 },
+  { t:"Which chain ecosystem is initially compatible?", a:["Solana","Polygon Edge","TVs"], i:0 },
+  { t:"Rialo latency target?", a:["Low","Very High","Unknown"], i:0 },
+  { t:"Rialo is developed by?", a:["Subzero Labs","MetaLab","Adobe"], i:0 },
+  { t:"Rialo dApps utilize?", a:["APIs as triggers","Mice","Keyboards"], i:0 },
+  { t:"Rialo focuses on?", a:["Speed + API‑centric infra","TV remotes","Chatbots"], i:0 },
+  { t:"Rialo makes API calls?", a:["Trustlessly (native web hooks)","Manually","With a printer"], i:0 },
+  { t:"Rialo ecosystem supports?", a:["Developers and dApps","TV makers","Gamers only"], i:0 },
+  { t:"Seed investors include?", a:["Pantera and Coinbase Ventures","Snapchat","Infosys"], i:0 },
+  { t:"Goal of Rialo’s design?", a:["Seamless real‑world integration","Only TPS","Only NFTs"], i:0 },
+];
+
+// Fill to 100 questions using fillers if desired
+
+function pickQuiz(){
+  const k = Math.floor(Math.random()*RIALO_QUIZ.length);
+  const q = RIALO_QUIZ[k];
+  return { text: q.t, options: q.a, answer: q.i };
+}
+
+// Checkpoint management
+let checkpoint = null;
+function makeCheckpoint(){
+  checkpoint = {
+    levelIndex,
+    player: { x:player.x, y:player.y, vx:player.vx, vy:player.vy, r:player.r },
+    cam: { x:cam.x, y:cam.y },
+    got, lives, dashCD, lastGrounded, time
+  };
+}
+function restoreCheckpoint(){
+  if(!checkpoint) return false;
+  if(checkpoint.levelIndex !== levelIndex) load(checkpoint.levelIndex);
+  Object.assign(player, checkpoint.player);
+  Object.assign(cam, checkpoint.cam);
+  got = checkpoint.got; lives = checkpoint.lives;
+  dashCD = checkpoint.dashCD; lastGrounded = checkpoint.lastGrounded;
+  time = checkpoint.time;
+  player.dead = false; paused = false; playing = true;
+  return true;
+}
+
+
+  const tileset = {
+    // collisions: solid, spike, coin, goal, spring, moving, empty
+    '#': 'solid',
+    '=': 'solid',    // moving platform marker handled per-level
+    '^': 'spike',
+    '*': 'coin',
+    'G': 'goal',
+    'S': 'spring',
+    '.': 'empty',
+    ' ': 'empty'
+  };
+
+  // ====== AUDIO (minimal) =================================================
+  let audio = { ctx:null, on:true };
+  function initAudio(){ if(audio.ctx) return; try{ audio.ctx = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){ audio.on=false; } }
+  function tone(freq=600, dur=0.06, type='square', gain=0.03){ if(!audio.on||!audio.ctx) return; const t=audio.ctx.currentTime; const o=audio.ctx.createOscillator(); const g=audio.ctx.createGain(); o.type=type; o.frequency.setValueAtTime(freq,t); g.gain.value=gain; g.gain.exponentialRampToValueAtTime(0.0001,t+dur); o.connect(g).connect(audio.ctx.destination); o.start(); o.stop(t+dur); }
+
+  // ====== INPUT ====================================    
+  const keys = new Set();
+ function onKey(e,d){
+  if(d && (e.code==='Space'||e.code==='ArrowUp')){ initAudio(); jumpPressed = true; }
+  if(d) keys.add(e.code); else keys.delete(e.code);
+  if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Space','KeyX'].includes(e.code)) e.preventDefault();
+}
+
+  addEventListener('keydown', e=>onKey(e,true));
+  // 🎯 Double Jump trigger — 2nd jump air lo
+
+
+  addEventListener('keyup', e=>onKey(e,false));
+  document.querySelectorAll('[data-key]').forEach(el=>{ const code=el.getAttribute('data-key'); const down=()=>onKey({code,preventDefault:()=>{}},true); const up=()=>onKey({code,preventDefault:()=>{}},false); el.addEventListener('touchstart',e=>{initAudio();down();e.preventDefault()},{passive:false}); el.addEventListener('touchend',e=>{up();e.preventDefault()},{passive:false}); el.addEventListener('mousedown',down); el.addEventListener('mouseup',up); el.addEventListener('mouseleave',up); });
+
+  // ====== LEVEL DATA (auto-generated 150 levels with design rules) ========
+  // Design rules:
+  // - Max vertical step <= 4 tiles (jumpable)
+  // - Max horizontal gap <= 6 tiles early, grows to 8 late
+  // - Spikes only on top of solids and never within 2 tiles of spawn/goal
+  // - Coins on safe arcs; springs used to teach verticality occasionally
+  // - Movers appear from level 10+, frequency & range scale with difficulty
+
+  function makeGen(seed){
+    // Deterministic PRNG
+    let s = seed>>>0;
+    const r = () => { s = (s*1664525 + 1013904223)>>>0; return (s>>>0)/4294967296; };
+    const ri = (a,b)=> Math.floor(a + r()*(b-a+1));
+    return { r, ri };
+  }
+
+  function buildLevel(i){
+    const gen = makeGen(12345 + i*77);
+    const W = 160 + Math.floor(i/3)*4;            // width grows slowly
+    const H = 24;
+    const rows = Array.from({length:H},()=>'.'.repeat(W).split(''));
+    const name = `Level ${i+1}`;
+    const start = {x:2,y:18};
+
+    // Helpers
+    const putBar = (x,y,len,ch='#')=>{ for(let k=0;k<len;k++){ if(x+k>=0&&x+k<W&&y>=0&&y<H) rows[y][x+k]=ch; } };
+    const putSpike = (x,y,len)=>{ for(let k=0;k<len;k++){ if(x+k>=0&&x+k<W&&y>=0&&y<H) rows[y][x+k]='^'; } };
+    const coin = (x,y)=>{ if(x>=0&&x<W&&y>=0&&y<H) rows[y][x]='*'; };
+
+    // Ground baseline segments with pits (always safe step-ups)
+    let x = 0;
+    const maxGap = Math.min(6, 4 + Math.floor(i/12));
+    while(x < W){
+      const seg = gen.ri(10, 20);
+      putBar(x, 20, seg, '#');
+      x += seg;
+      const gap = gen.ri(2, maxGap);
+      x += gap;
+    }
+
+    // Platforms path that stays within jump height
+    let px = 12, py = 18;
+    while(px < W-10){
+      const stepX = gen.ri(6, 10);
+      const maxRise = 3; // tighter limit for jump reach
+      const rise = gen.ri(-3, 3);
+      const ny = Math.max(8, Math.min(20, py - Math.sign(rise)*Math.min(maxRise, Math.abs(rise))));
+      const nx = Math.min(W-6, px + stepX);
+      // ensure reachable: if ny too high, clamp to py-4; if too low, clamp to py+4
+      const targetY = ny;
+      putBar(nx-2, targetY, gen.ri(3,6), '#');
+      // occasional upper/lower helper ledges
+      if(gen.r()<0.25){ putBar(nx-2, targetY-4, gen.ri(3,5), '#'); }
+      // coins on arc
+      coin(nx, targetY-2); if(gen.r()<0.6) coin(nx+2, targetY-3); if(gen.r()<0.4) coin(nx-2, targetY-3);
+      // spikes only if there is at least 2-tile runway and not near start
+      if(gen.r()<0.55){
+        const sx = nx+gen.ri(2,5);
+        if(sx>8 && sx<W-8){
+          if(rows[19][sx]==='.' && rows[20][sx]==='#'){
+            rows[19][sx]='^'; 
+    }
+  }
+}
+
+      px = nx; py = targetY;
+    }
+
+    // Goal near end on a safe platform
+    const gx = W-6, gy = Math.max(10, Math.min(18, py));
+    putBar(gx-2, gy+1, 6, '#');
+    rows[gy][gx] = 'G';
+
+    // Springs to teach vertical moves occasionally
+    if(i%5===0){ const sx = Math.max(8, Math.min(W-8, Math.floor(W*0.4)+gen.ri(-6,6))); rows[20][sx]='#'; rows[19][sx]='S'; }
+
+    // Movers setup scaling with difficulty
+    const movers=[];
+    if(i>8){
+      const mCount = Math.min(1+Math.floor(i/20), 4);
+      for(let k=0;k<mCount;k++){
+        const mx = gen.ri(20, W-20); const my = gen.ri(10, 18);
+        // ensure there's floor under movement range somewhere
+        putBar(mx-2, my+2, 6, '#');
+        movers.push({ x: mx, y: my, w: gen.ri(4,7), range: gen.ri(6, 10+Math.floor(i/10)), speed: 1.2 + gen.r()*0.6, dir: gen.r()<0.5?1:-1 });
+      }
+    }
+
+    // Clean spikes near spawn/goal
+    for(let dx=-2; dx<=2; dx++){ for(let dy=-2; dy<=2; dy++){ const sx=start.x+dx, sy=start.y+dy; if(sx>=0&&sy>=0&&sx<W&&sy<H && rows[sy][sx]=='^') rows[sy][sx]='.'; const gx2=gx+dx, gy2=gy+dy; if(gx2>=0&&gy2>=0&&gx2<W&&gy2<H && rows[gy2][gx2]=='^') rows[gy2][gx2]='.'; }}
+
+    // Count coins; if very low, sprinkle a few safe coins
+    let coinCount=0; for(let y=0;y<H;y++) for(let x=0;x<W;x++) if(rows[y][x]=='*') coinCount++;
+    for(let k=coinCount; k<10; k++){ const cx = gen.ri(6, W-8); const cy = gen.ri(8, 18); if(rows[cy][cx]==='.' && rows[cy+1][cx]==='#') rows[cy][cx]='*'; }
+
+    return { name, w:W, h:H, start, map: rows.map(r=>r.join('')), movers, springs: [] };
+  }
+
+  const levelDefs = Array.from({length:150}, (_,i)=> buildLevel(i));
+
+// ====== RUNTIME STATE ====================================================
+  const cvs = document.getElementById('c');
+  const ctx = cvs.getContext('2d');
+  const W = cvs.width, H = cvs.height;
+  let levelIndex = Number(localStorage.getItem('b150_level')||0);
+  levelIndex = Math.max(0, Math.min(levelDefs.length-1, levelIndex));
+  let cam = {x:0,y:0};
+  let time = 0; let paused=false; let playing=false; let coins=0; let got=0; let lives=3; let dashCD=0; let lastGrounded=0; let jumpReq=0; let inv=0;let jumpPressed = false; // keydown edge for jumps
+
+
+  const player = { x:0, y:0, r:14, vx:0, vy:0, onG:false, dead:false, jumps:0 };
+
+
+  // ====== LEVEL LOAD =======================================================
+  let cur;
+  function load(i){
+    levelIndex = Math.max(0, Math.min(levelDefs.length-1, i));
+    localStorage.setItem('b150_level', levelIndex);
+    const def = levelDefs[levelIndex];
+    // Clone map to mutable
+    cur = {
+      name:def.name, w:def.w, h:def.h,
+      map: def.map.map(row=>row.split('')),
+      movers: def.movers.map(m=>({ ...m, t:Math.random()*6 })),
+      springs: def.springs? def.springs.slice() : [],
+      start: { ...def.start }
+    };
+    coins = countCoins(); got=0; lives = Math.min(3, lives||3); dashCD=0; inv=0;
+    spawn(); playing=true; paused=false; time=0; cam.x=0; cam.y=0;
+  }
+  function spawn(){ const {start}=cur; player.x = (start.x+0.5)*TILE; player.y=(start.y-0.5)*TILE; player.vx=0; player.vy=0; player.dead=false; player.onG=false;player.jumps = 0;  lastGrounded=0; jumpReq=0; }
+  function countCoins(){ let n=0; for(let y=0;y<cur.h;y++) for(let x=0;x<cur.w;x++) if(cur.map[y][x]=='*') n++; return n; }
+
+  // ====== TILE HELPERS =====================================================
+  function tileAt(px,py){ const x=Math.floor(px/TILE), y=Math.floor(py/TILE); if(y<0||y>=cur.h||x<0||x>=cur.w) return 'empty'; const ch=cur.map[y][x]||'.'; return tileset[ch]||'empty'; }
+  function setTile(x,y,ch){ if(y<0||y>=cur.h||x<0||x>=cur.w) return; cur.map[y][x]=ch; }
+
+  // ====== UPDATE LOOP ======================================================
+  let last = performance.now();
+  function loop(now){ const dt = Math.min(0.033,(now-last)/1000); last=now; if(playing && !paused) update(dt); draw(); requestAnimationFrame(loop); }
+
+  function update(dt){
+    time += dt; inv -= dt; dashCD -= dt; lastGrounded -= dt; jumpReq -= dt;
+
+    // --- Movers update
+    cur.movers.forEach(m=>{ m.t += dt*m.speed; m.off = Math.sin(m.t)*m.range*TILE; });
+
+    // --- Input
+    const ax = (keys.has('ArrowLeft')||keys.has('KeyA')?-1:0) + (keys.has('ArrowRight')||keys.has('KeyD')?1:0);
+    
+
+    // --- Horizontal physics
+    const acc = ax*MOVE_ACC;
+    player.vx += acc*dt;
+    // friction
+    const fr = player.onG ? FRICTION_G : FRICTION_A;
+    if(ax===0){ const s = Math.min(Math.abs(player.vx), fr*dt); player.vx -= Math.sign(player.vx)*s; }
+    player.vx = clamp(player.vx, -MOVE_MAX, MOVE_MAX);
+
+    // --- Vertical physics
+    player.vy = clamp(player.vy + G*dt, -Infinity, MAX_FALL);
+
+    // --- Dash (horizontal burst)
+    if(keys.has('KeyX') && dashCD<=0){ player.vx += Math.sign(player.vx||ax||1)*DASH_V; dashCD=0.5; tone(320,0.05,'sawtooth',0.03); }
+
+    // --- Integrate X with collision
+    const nx = player.x + player.vx*dt;
+    const xDir = Math.sign(player.vx);
+    if(xDir!==0){
+      const ahead = nx + xDir*player.r;
+      const yTop = player.y - player.r + 2;
+      const yBot = player.y + player.r - 2;
+      if(solidAt(ahead, yTop) || solidAt(ahead, player.y) || solidAt(ahead, yBot)){
+        // snap to tile edge
+        const tx = Math.floor(ahead/TILE) + (xDir<0?1:0);
+        player.x = tx*TILE - xDir*player.r;
+        player.vx = 0;
+      } else {
+        player.x = nx;
+      }
+    } else player.x = nx;
+
+    // --- Integrate Y with collision
+    const ny = player.y + player.vy*dt;
+    const yDir = Math.sign(player.vy);
+    player.onG = false;
+    if(yDir!==0){
+      const ahead = ny + yDir*player.r;
+      const xL = player.x - player.r + 4;
+      const xR = player.x + player.r - 4;
+      if(solidAt(xL, ahead) || solidAt(player.x, ahead) || solidAt(xR, ahead)){
+        const ty = Math.floor(ahead/TILE) + (yDir<0?1:0);
+        player.y = ty*TILE - yDir*player.r;
+        if (yDir > 0) { // landing
+  const tx = Math.floor(player.x/TILE);
+  const ty = Math.floor((player.y + player.r)/TILE);
+  // below block solid, spike kaadu
+  const below = (cur.map[ty]?.[tx] || '.') === '#' && (cur.map[ty-1]?.[tx] !== '^');
+  if (below) {
+    player.onG = true; lastGrounded = COYOTE;
+    if (player.vy > 300) tone(200, 0.03, 'square', 0.02);
+    player.jumps = 0;
+    makeCheckpoint();
+  }
+}
+
+
+        // Bounce like Nokia when falling onto solid
+        if(yDir>0 && Math.abs(player.vy)>120){ player.vy = -Math.min(JUMP_V*0.55, Math.abs(player.vy)*0.45); }
+        else player.vy = 0;
+      } else {
+        player.y = ny;
+      }
+    } else { player.y = ny; }
+
+    
+    // --- Movers collision (ride)
+    rideMovers(dt);
+
+    // --- Spikes, coins, goal, springs
+    handleSpecials(dt);
+
+    // --- Buffered jump / coyote time
+    // --- Double Jump Logic ---
+// --- Edge-triggered jump (works only on keydown) ---
+if (jumpPressed) {
+  if (player.onG || lastGrounded > 0) {
+    // 1st jump (ground / coyote)
+    player.vy = -JUMP_V;
+    player.onG = false;
+    player.jumps = 1;
+    lastGrounded = 0;
+    tone(880, 0.06, 'square', 0.04);
+  } else if (player.jumps === 1) {
+    // 2nd jump (mid-air)
+    player.vy = -JUMP_V * 1.25;
+
+    player.jumps = 2;
+    tone(1200, 0.06, 'square', 0.04);
+  }
+  jumpPressed = false; // consume the press
+}
+
+// Optional: pit-only death, replace the deleted tileY block here
+function floorRowAt(px){
+  const tx = Math.floor(px / TILE);
+  for (let y = cur.h - 1; y >= 0; y--) {
+    if (cur.map[y]?.[tx] === '#') return y;
+  }
+  return -1;
+}
+
+const bottomTile = Math.floor((player.y + player.r) / TILE);
+const localFloor = floorRowAt(player.x);
+
+console.log({ bottomTile, localFloor });
+
+if (localFloor >= 0 && bottomTile > localFloor + 1) {
+  die();
+  return;
+}
+
+
+
+    // --- Camera follow
+    const target = { x: player.x - W*0.35, y: player.y - H*0.55 };
+    cam.x += (target.x - cam.x)*CAM_LERP; cam.y += (target.y - cam.y)*CAM_LERP;
+    cam.x = clamp(cam.x, 0, cur.w*TILE - W); cam.y = clamp(cam.y, 0, cur.h*TILE - H);
+
+    // --- Death: fall out of world
+    if(player.y > cur.h*TILE ) die();
+  }
+
+  function solidAt(px,py){
+    const x=Math.floor(px/TILE), y=Math.floor(py/TILE);
+    if(y<0||y>=cur.h||x<0||x>=cur.w) return true; // out of bounds solid
+    // check static blocks
+    const ch = cur.map[y][x];
+    if(ch==='#') return true;
+    // check movers footprint
+    for(const m of cur.movers){ const mx = Math.floor((m.x + m.off)/1); const tx0=mx, tx1=mx+m.w-1; if(y===m.y && x>=tx0 && x<=tx1) return true; }
+    return false;
+  }
+
+  function rideMovers(dt){
+    for(const m of cur.movers){
+      const mx = (m.x+m.off)*TILE; const my = m.y*TILE; const mw = m.w*TILE; const mh = TILE;
+      // if player's feet are on moving platform top
+      const on = player.y+player.r <= my+6 && player.y+player.r >= my-6 && player.x>mx-player.r && player.x<mx+mw+player.r && player.vy>=0;
+      if(on){ player.onG=true; lastGrounded = COYOTE; player.y = my - player.r; player.vy = Math.min(player.vy,0); player.x += (m.speed*Math.cos(m.t))*m.range*dt*TILE; }
+    }
+  }
+
+  function handleSpecials(dt){
+    const px = Math.floor(player.x/TILE), py = Math.floor(player.y/TILE);
+    // scan neighborhood 3x3 tiles
+    for(let y=py-2;y<=py+2;y++) for(let x=px-2;x<=px+2;x++){
+      const ch = (y<0||y>=cur.h||x<0||x>=cur.w)?'#':cur.map[y][x];
+      if(ch==='^'){ // spikes: treat as triangular, simple AABB proximity
+        const rx = x*TILE, ry=y*TILE; if(circleRect(player.x,player.y,player.r, rx,ry,TILE,TILE)) die();
+      }
+      if(ch==='*'){ if(circleRect(player.x,player.y,player.r, x*TILE+8,y*TILE+8,16,16)){ setTile(x,y,'.'); got++; tone(1100,0.06,'triangle',0.05); } }
+      if(ch==='S'){ if(circleRect(player.x,player.y,player.r, x*TILE,y*TILE,TILE,TILE) && player.vy>0){ player.vy = -JUMP_V*1.25; tone(1200,0.08,'square',0.05);} }
+      if(ch==='G'){ if(circleRect(player.x,player.y,player.r, x*TILE,y*TILE,TILE,TILE)) win(); }
+    }
+  }
+
+  async function die() {
+  paused = true; playing = false;
+  const q = pickQuiz();
+  const ok = await quiz.show(q);
+  if (ok) {
+    if (restoreCheckpoint()) return;
+  } else {
+    alert(`✅ Correct answer: ${q.options[q.answer]}`);
+  }
+  load(levelIndex);
+}
+
+
+
+
+  function win(){ tone(660,0.08,'square',0.04); tone(880,0.08,'square',0.04); tone(1320,0.10,'triangle',0.04); const next=levelIndex+1; if(next<levelDefs.length){ load(next); } else { paused=true; playing=false; alert('🏁 Completed demo levels! Ready to add more up to 150.'); } }
+
+  // ====== RENDER ===========================================================
+  function draw(){
+    // bg
+    const hue = (levelIndex*33)%360; const g=ctx.createLinearGradient(0,0,0,H); g.addColorStop(0,`hsl(${hue} 50% 10%)`); g.addColorStop(1,`hsl(${(hue+40)%360} 50% 6%)`); ctx.fillStyle='#000000'; ctx.fillRect(0,0,W,H);
+    // -- BG IMAGE FADE --
+ctx.save();
+ctx.globalAlpha = 0.15; // Opacity, tweak as needed
+ctx.drawImage(bgImg, W/2-250, H/2-200, 500, 200); // Center, adjust size as needed
+
+  ctx.font = "bold 20px Arial";
+  ctx.fillStyle = "#e7baff";
+  ctx.textAlign = "right";
+  ctx.textBaseline = "top";
+  ctx.globalAlpha = 0.6;
+  ctx.fillText("created by pain", W-16, 14);
+ctx.restore();
+
+
+
+
+    
+
+    
+    // parallax stars
+    ctx.globalAlpha=0.2; ctx.fillStyle='#fff'; for(let i=0;i<80;i++){ const sx=(i*73+hue*7)% (cur.w*TILE); const sy=(i*97+hue*13)% (cur.h*TILE); const x=sx-cam.x*0.4, y=sy-cam.y*0.4; if(x>-10&&x<W+10&&y>-10&&y<H+10) ctx.fillRect(x,y,2,2);} ctx.globalAlpha=1;
+
+    // world
+    const x0=Math.floor(cam.x/TILE)-2, x1=Math.ceil((cam.x+W)/TILE)+2;
+    const y0=Math.floor(cam.y/TILE)-2, y1=Math.ceil((cam.y+H)/TILE)+2;
+
+    for(let y=y0;y<=y1;y++){
+      for(let x=x0;x<=x1;x++){
+        const ch = (y<0||y>=cur.h||x<0||x>=cur.w)?'#':cur.map[y]?.[x]??'.';
+        const sx = x*TILE - cam.x, sy = y*TILE - cam.y;
+        if(ch==='#') drawBlock(sx,sy,TILE,TILE);
+        else if(ch==='^') drawSpike(sx,sy,TILE,TILE);
+        else if(ch==='*') drawCoin(sx+TILE/2, sy+TILE/2);
+        else if(ch==='G') drawGoal(sx,sy);
+        else if(ch==='S') drawSpring(sx,sy);
+      }
+    }
+
+    // movers
+    for(const m of cur.movers){ const x=(m.x+m.off)*TILE - cam.x, y=m.y*TILE - cam.y; drawMover(x,y,m.w*TILE,TILE); }
+
+    // player
+    drawPlayer(player.x - cam.x, player.y - cam.y);
+
+    // HUD
+    document.getElementById('stat').textContent = `${cur.name} • Coins ${got}/${coins} • Lives ${lives} • Level ${levelIndex+1}/${levelDefs.length}`;
+    if(paused||!playing) overlay(paused? 'Paused — ▶️ Play to resume' : 'Bounce 150 — ▶️ Play');
+  }
+
+  function drawBlock(x,y,w,h){ const grd=ctx.createLinearGradient(x,y,x,y+h); grd.addColorStop(0,'#2a3a5f'); grd.addColorStop(1,'#16233c'); ctx.fillStyle=grd; ctx.fillRect(x,y,w,h); ctx.strokeStyle='rgba(255,255,255,.08)'; ctx.strokeRect(x+.5,y+.5,w-1,h-1); }
+  function drawSpike(x,y,w,h){ ctx.fillStyle='#8b1e2f'; ctx.strokeStyle='#ff97a6'; const n=Math.max(2,Math.floor(w/12)); for(let i=0;i<n;i++){ const xx=x+i*(w/n); ctx.beginPath(); ctx.moveTo(xx,y+h); ctx.lineTo(xx+w/n/2,y); ctx.lineTo(xx+w/n,y+h); ctx.closePath(); ctx.fill(); ctx.stroke(); } }
+  function drawCoin(x,y){ const t=(performance.now()%1000)/1000; const bob=Math.sin(t*2*Math.PI)*3; ctx.save(); ctx.translate(x,y+bob); ctx.fillStyle='#ffd54a'; ctx.strokeStyle='#fff2a8'; ctx.beginPath(); ctx.arc(0,0,7,0,Math.PI*2); ctx.fill(); ctx.stroke(); ctx.restore(); }
+  function drawGoal(x,y){ ctx.fillStyle='#13d86b'; ctx.fillRect(x,y,TILE,TILE); ctx.strokeStyle='#a4ffd0'; ctx.strokeRect(x+.5,y+.5,TILE-1,TILE-1); }
+  function drawSpring(x,y){ ctx.fillStyle='#4de3ff'; ctx.fillRect(x+6,y+20,TILE-12,6); ctx.fillStyle='#a7f2ff'; for(let i=0;i<5;i++){ ctx.fillRect(x+6+i*4,y+12,2,10);} }
+  function drawMover(x,y,w,h){ const grd=ctx.createLinearGradient(x,y,x,y+h); grd.addColorStop(0,'#2c4a7e'); grd.addColorStop(1,'#19335c'); ctx.fillStyle=grd; ctx.fillRect(x,y,w,h); ctx.strokeStyle='rgba(255,255,255,.12)'; ctx.strokeRect(x+.5,y+.5,w-1,h-1); }
+  function drawPlayer(x,y){ ctx.save(); ctx.shadowColor='#1bd6ff'; ctx.shadowBlur=12; const grd=ctx.createRadialGradient(x-6,y-7,4,x,y,player.r); grd.addColorStop(0,'#c9f1ff'); grd.addColorStop(1,'#1f6bff'); ctx.fillStyle=grd; ctx.beginPath(); ctx.arc(x,y,player.r,0,Math.PI*2); ctx.fill(); if(inv>0){ ctx.strokeStyle='rgba(255,255,255,.6)'; ctx.lineWidth=3; ctx.stroke(); } ctx.restore(); }
+  function overlay(text){ ctx.fillStyle='rgba(0,0,0,.35)'; ctx.fillRect(0,0,W,H); ctx.fillStyle='#dbe7ff'; ctx.font='28px system-ui, sans-serif'; ctx.textAlign='center'; ctx.fillText(text, W/2, H/2); }
+
+  // ====== GEOM UTILS =======================================================
+  function clamp(x,a,b){ return Math.max(a,Math.min(b,x)); }
+  function circleRect(cx,cy,cr, rx,ry,rw,rh){ const nx=clamp(cx,rx,rx+rw), ny=clamp(cy,ry,ry+rh); const dx=cx-nx, dy=cy-ny; return dx*dx+dy*dy <= cr*cr; }
+
+
+
+
+  // ====== UI BUTTONS =======================================================
+  document.getElementById('play').onclick = ()=>{ initAudio(); if(!playing||time===0) load(levelIndex); paused=false; playing=true; };
+  document.getElementById('pause').onclick = ()=>{ paused=true; };
+  document.getElementById('restart').onclick = ()=>{ load(levelIndex); };
+  document.getElementById('prev').onclick = ()=>{ load(levelIndex-1); };
+  document.getElementById('next').onclick = ()=>{ load(levelIndex+1); };
+  document.getElementById('mute').onclick = (e)=>{ audio.on=!audio.on; e.currentTarget.textContent = audio.on? '🔊 Sound' : '🔇 Muted'; if(audio.on) initAudio(); };
+
+  // ====== START ============================================================
+  load(levelIndex); requestAnimationFrame(loop);
+  document.addEventListener('visibilitychange', ()=>{ if(document.hidden) paused=true; });
+})();
+</script>
+</body>
+</html>
